@@ -1,0 +1,13 @@
+ID,Component,Subsystem,Option,Param_Qmax_W,Param_kVent1_1_per_s,Param_UAvent_W_per_K,Param_kHumid_1_per_s,Param_Acc_T_C,Param_Acc_RH_pct,Constraints,Est_Cost_USD,Notes
+H1,Heater,Actuator,PTC_200W,200,,,,,,120VAC,25,Compact; lower headroom
+H2,Heater,Actuator,PTC_400W,400,,,,,,120VAC,35,Recommended baseline
+F1,Ventilation,Actuator,Fan_80mm,,0.006,40,,,,12VDC,12,Quiet; lower exchange
+F2,Ventilation,Actuator,Fan_120mm,,0.012,60,,,,12VDC,18,Higher exchange/disturbance rejection
+U1,Humidifier,Actuator,Ultrasonic_S,,,,0.02,,,12VDC,20,Small pod
+U2,Humidifier,Actuator,Ultrasonic_M,,,,0.04,,,12VDC,28,Medium pod (faster RH)
+S1,Sensor,Indoor,SHT31,,,,,0.3,2,I2C,15,±0.3°C / ±2%RH
+S2,Sensor,Indoor,DHT22,,,,,0.5,2-5,1-Wire,9,Cheaper; slower response
+SA1,Sensor,Ambient,SHT31,,,,,0.3,2,I2C,15,Outdoor probe
+M1,MCU,Controller,STM32F103,,,,,,,Low-cost,4,Basic I/O
+M2,MCU,Controller,ESP32,,,,,,,OTA/Cloud,7,Wi-Fi/BLE
+C1,Control,Algorithm,PI_T_RH,,,,,,,0,Anti-windup; tune Kp/Ki

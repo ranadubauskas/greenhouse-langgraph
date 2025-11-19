@@ -1,0 +1,512 @@
+\documentclass[conference]{IEEEtran}
+
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{booktabs}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{hyperref}
+\usepackage{listings}
+\usepackage{xcolor}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  columns=fullflexible
+}
+
+\begin{document}
+
+\title{Automated Greenhouse CPS:\\
+AI-Assisted Design Space Exploration with LangGraph and Modelica}
+
+\author{
+  \IEEEauthorblockN{Rana Dubauskas}
+  \IEEEauthorblockA{CS 8395-04\\
+  Vanderbilt University}
+}
+
+\maketitle
+
+\begin{abstract}
+This report presents the design and analysis of a small automated greenhouse cyber-physical system (CPS) that regulates air temperature and relative humidity under varying ambient conditions and plant transpiration. We define functional and performance requirements, key performance parameters (KPPs), and an architecture spanning hardware and software components. We then construct a discrete design space over actuator options (heater, fan/vent, humidifier), evaluate candidate design points using a Modelica model (\texttt{Greenhouse\_TempHumid\_PI}), and interpret disturbance rejection and energy trade-offs. The workflow is supported by a LangGraph-based, multi-agent AI pipeline that transforms informal text into structured requirements and design options, and then analyzes simulation results. We discuss benefits, limitations, and challenges of integrating LLM-based agents into CPS design space exploration (DSE).
+\end{abstract}
+
+\section{Overview}
+
+\subsection{Problem Statement}
+
+We consider a small greenhouse of volume 1--5~m$^3$ and seek to regulate air temperature and relative humidity (RH) to meet crop targets under varying ambient weather and plant transpiration.
+
+The nominal targets are:
+\begin{itemize}
+  \item Target temperature: $T_{\mathrm{ref}} = 24\,^{\circ}\mathrm{C}$
+  \item Target relative humidity: $\mathrm{RH}_{\mathrm{ref}} = 60\%$
+\end{itemize}
+
+The CPS must maintain these targets while rejecting disturbances such as ambient changes and door-open events, subject to constraints on energy use, safety, and cost.
+
+\section{Architecture Model}
+
+\subsection{Hardware Components}
+
+\subsubsection{Greenhouse Air Volume (Thermal and Moisture Capacitance)}
+
+\textbf{Role:} Represents the indoor air as a single, well-mixed thermal and moisture capacitance; responds to actuator inputs and ambient exchange.  
+
+\textbf{Key Parameters:} $C_{\mathrm{th}}$, $UA_0$, $UA_{\mathrm{vent}}$, $k_{\mathrm{Vent0}}$, $k_{\mathrm{Vent1}}$.  
+
+\textbf{KPP Impact:} KPP-1--5 (dynamics), KPP-6 (energy).
+
+\subsubsection{Heater (Resistive, 0–100\% Duty)}
+
+\textbf{Interface:} PWM or DAC from MCU, $u_{\mathrm{heat}} \in [0,1]$.  
+
+\textbf{Key Parameter:} $Q_{\max}$ (e.g., 200~W or 400~W).  
+
+\textbf{KPP Impact:} KPP-1/2/5 (tracking and recovery), KPP-6 (energy), KPP-7 (overshoot risk).
+
+\subsubsection{Humidifier (Ultrasonic/Evaporative, 0–100\%)}
+
+\textbf{Interface:} PWM/digital enable $\rightarrow u_{\mathrm{humid}}$.  
+
+\textbf{Key Parameter:} $k_{\mathrm{Humid}}$.  
+
+\textbf{KPP Impact:} KPP-3/4/5, KPP-8.
+
+\subsubsection{Ventilation Fan (0–100\%, Increases Exchange with Ambient)}
+
+\textbf{Interface:} PWM $\rightarrow u_{\mathrm{vent}}$.  
+
+\textbf{Effect:} Increases both heat loss ($UA$) and moisture exchange ($k_{\mathrm{Ex}}$).  
+
+\textbf{KPP Impact:} KPP-2/4/5 (settling/recovery), interacts with KPP-6 via increased losses.
+
+\subsubsection{Indoor and Ambient T/RH Sensors}
+
+\textbf{Interface:} I\textsuperscript{2}C, 1-Wire, or ADC $\rightarrow$ MCU.  
+
+Indoor sampling rate: $\geq$ 1~Hz; ambient: $\geq$ 0.2~Hz.  
+
+\textbf{Example Devices:} SHT31 (±0.3\,°C / ±2\%RH) or DHT22 (±0.5\,°C / ±2–5\%RH).  
+
+\textbf{KPP Impact:} Enables measurement fidelity for KPP-1, KPP-3.
+
+\subsubsection{Power \& Protection}
+
+\textbf{Elements:} AC feed for heater with thermal cutoff; 12\,V DC rails for fan and humidifier; fuses/GFCI.  
+
+\textbf{KPP Impact:} Indirect (reliability/safety) but required to validly evaluate all KPPs.
+
+\subsection{Software Components}
+
+\subsubsection{Sensing Layer}
+
+\textbf{Function:} Poll indoor and ambient sensors at required rates; validate, de-noise, and timestamp samples.  
+
+\textbf{Outputs:} $T$, RH, $T_{\mathrm{amb}}$, $\mathrm{RH}_{\mathrm{amb}}$ plus quality flags.  
+
+\textbf{Feeds:} Control layer and logger (supports FR-2, FR-5).  
+
+\textbf{KPP Impact:} Data quality for KPP-1/3.
+
+\subsubsection{Control Layer (MCU)}
+
+\textbf{PI Loops:}  
+Temperature PI ($K_{pT}, K_{iT}$) and humidity PI ($K_{pH}, K_{iH}$) with saturation and anti-windup.  
+
+\textbf{Supervisor:}  
+Safety interlocks (over-temp $>45\,^{\circ}$C, low water), door-open override (forces $u_{\mathrm{vent}}=1$), actuator rate limits.
+
+\textbf{Outputs:} $u_{\mathrm{heat}}$, $u_{\mathrm{humid}}$, $u_{\mathrm{vent}}$ at 1–10~Hz.
+
+\textbf{KPP Impact:}  
+KPP-1/3 (steady-state accuracy), KPP-2/4 (settling), KPP-7/8 (overshoot shaping), KPP-5 (recovery), KPP-6 (energy via duty cycles).
+
+\subsubsection{HMI / Setpoint \& Mode Management}
+
+\textbf{Function:} Accepts $T_{\mathrm{ref}}$, $\mathrm{RH}_{\mathrm{ref}}$, enable/disable; displays status and alarms.  
+
+\textbf{KPP Impact:} Indirect---supports consistent test scenarios and step inputs for KPP-1.
+
+\subsubsection{Fault Detection \& Safe Mode}
+
+\textbf{Detectors:} Sensor timeout/out-of-range, over-temp, low water.  
+
+\textbf{Actions:} Assert safe outputs (e.g., heater OFF, vent ON), log fault with timestamp.  
+
+\textbf{KPP Impact:} Ensures valid, consistent evaluation (prevents unsafe bias of KPP-6 and overshoot metrics).
+
+\subsection{Energy Flow}
+
+Power flows: Power supply $\rightarrow$ actuators (heater, humidifier, vent) $\rightarrow$ greenhouse air volume $\rightarrow$ temperature and relative humidity.
+
+\textbf{Heater (thermal input):}  
+Draws AC power and injects heat into the air volume. Raising $T$ indirectly lowers RH because warmer air can hold more moisture; this changes the denominator in the RH calculation, producing an indirect drying effect.
+
+\textbf{Humidifier (moisture input):}  
+Adds moisture to the air using DC power. Evaporation is endothermic and slightly cools the air, feeding back into $T$, especially for a small volume (e.g., 2\,m$^3$).
+
+\textbf{Ventilation fan (exchange input):}  
+Drives air exchange with outside, coupling both heat loss ($UA$ increases) and moisture exchange ($k_{\mathrm{Ex}}$ increases). Venting removes heat (lower $T$) and drives indoor RH toward ambient values, with ambient $T$ and RH varying independently.
+
+\textbf{Coupling Result:}  
+Each actuator influences both $T$ and RH, making the plant a multi-input–multi-output (MIMO) system. Controller design and tuning must account for cross-coupling.
+
+\subsection{Information Flow}
+
+The core feedback loop is:
+\[
+\text{Sensors} \rightarrow \text{MCU/control} \rightarrow \text{Actuators} \rightarrow \text{Greenhouse} \rightarrow \text{Sensors}.
+\]
+
+\textbf{Sensors $\rightarrow$ MCU:}  
+Indoor T/RH provide feedback; ambient T/RH provide feedforward context. Sensor accuracy bounds achievable control accuracy (KPP-1, KPP-3).
+
+\textbf{MCU $\rightarrow$ Actuators:}  
+Control algorithms compute duty cycles (PWM/DAC) for heater, humidifier, and fan. Due to coupling, small changes propagate through both state variables.
+
+\textbf{HMI $\leftrightarrow$ MCU:}  
+Operators inject new setpoints $(T_{\mathrm{ref}}, \mathrm{RH}_{\mathrm{ref}})$ and modes. Setpoint changes act as intentional disturbances that must be resettled within PR/KPP bounds.
+
+\textbf{Fault Detection Supervision:}  
+Monitors sensor health, actuator saturation, and safety conditions. It can override control outputs to enforce safe states, temporarily sacrificing performance KPPs.
+
+\subsection{Dependencies and Assumptions}
+
+\subsubsection{Hardware--Hardware}
+
+\begin{itemize}
+  \item Heater, humidifier, and vent are tightly coupled through $T$ and RH dynamics.
+  \item Sensors measure the joint outcome of actuators and ambient disturbances.
+  \item Power \& protection issues (fuses, GFCI) can disable actuators and render PR/KPPs unattainable until recovery.
+\end{itemize}
+
+\subsubsection{Hardware--Software}
+
+\begin{itemize}
+  \item Sensing layer depends on robust sensor communication (I\textsuperscript{2}C/1-Wire).
+  \item Control depends on actuators obeying saturation limits; anti-windup is needed to avoid overshoot (KPP-7/8).
+  \item Supervisor interacts with safety hardware; over-temp or overcurrent signals force safe mode.
+\end{itemize}
+
+\subsubsection{Software--Software}
+
+\begin{itemize}
+  \item Sensing quality and timeliness affect control settling times (KPP-2/4).
+  \item HMI-derived setpoints must be realistic to avoid permanent saturation.
+  \item Fault detection relies on sensing, control, and power information to override outputs when needed.
+\end{itemize}
+
+\subsubsection{Modeling Assumptions}
+
+\begin{itemize}
+  \item Well-mixed air (single-zone model).
+  \item First-order approximations of thermal and moisture dynamics.
+  \item Ventilation increases both heat loss and moisture exchange.
+  \item Actuator duty cycles constrained to 0--100\% with PI anti-windup.
+\end{itemize}
+
+\section{Functional and Performance Requirements}
+
+\subsection{Functional Requirements (FR)}
+
+\begin{itemize}
+  \item FR-1: Accept setpoints for $T_{\mathrm{ref}}$ (°C) and $\mathrm{RH}_{\mathrm{ref}}$ (\%).
+  \item FR-2: Measure indoor $T$ and RH at $\ge 1$\,Hz; measure $T_{\mathrm{amb}}$ and $\mathrm{RH}_{\mathrm{amb}}$ at $\ge 0.2$\,Hz.
+  \item FR-3: Control actuators: heater, humidifier, and vent fan over 0–100\%.
+  \item FR-4: Perform fault detection (sensor failure, over-temp $>45\,^{\circ}$C, low water) and enter safe mode.
+  \item FR-5: Log telemetry $(T, \mathrm{RH}, T_{\mathrm{amb}}, \mathrm{RH}_{\mathrm{amb}}, u_{\mathrm{heat}}, u_{\mathrm{humid}}, u_{\mathrm{vent}})$ at $\ge 0.2$\,Hz.
+\end{itemize}
+
+\subsection{Performance Requirements (PR)}
+
+For step changes in setpoints or ambient conditions within the nominal envelope ($T_{\mathrm{amb}}$ 5–30\,°C, $\mathrm{RH}_{\mathrm{amb}}$ 20–90\%):
+
+\begin{itemize}
+  \item PR-1 (Accuracy): $|T - T_{\mathrm{ref}}| \le 1.0\,^{\circ}$C (steady state); $|\mathrm{RH} - \mathrm{RH}_{\mathrm{ref}}| \le 5\%$RH.
+  \item PR-2 (Settling time): $T$ settles within $\pm 1.0\,^{\circ}$C in $\le 8$ minutes; RH within $\pm 5\%$ in $\le 12$ minutes.
+  \item PR-3 (Overshoot): $T$ overshoot $\le 2\,^{\circ}$C; RH overshoot $\le 8\%$RH.
+  \item PR-4 (Disturbance rejection): After a vent/door-open disturbance, recover within 6 minutes.
+  \item PR-5 (Energy): Average heater duty $\le 40\%$ for $T_{\mathrm{ref}}=24\,^{\circ}$C at $T_{\mathrm{amb}}=15\,^{\circ}$C (typical 2\,m$^3$ greenhouse).
+\end{itemize}
+
+PR-2 describes the nominal step response; PR-4 describes disturbance rejection after a 60\,s ``door open / vent surge'' event.
+
+\subsection{Non-Functional Requirements (NFR)}
+
+\begin{itemize}
+  \item NFR-1: Control electronics + sensors cost $\le \$120$ (excluding heater and fan).
+  \item NFR-2: Maintainability: sensors hot-swappable; humidifier tank easy to refill.
+  \item NFR-3: Safety: thermal cutoff on heater, GFCI for humidifier, suitable IP rating.
+  \item NFR-4: Standards/EMC: basic household EMC; wiring per NEC; safe low-voltage actuator controls.
+\end{itemize}
+
+\section{Key Performance Objectives (KPPs)}
+
+\begin{table}[t]
+\centering
+\caption{Key Performance Parameters (KPPs)}
+\begin{tabular}{@{}llll@{}}
+\toprule
+ID & Objective & Metric & Target \\
+\midrule
+KPP-1 & Temp accuracy & $|T-T_{\mathrm{ref}}|$ & $\le 1.0^{\circ}$C \\
+KPP-2 & Temp settling & $t_s$ (±1.0°C) & $\le 8$ min \\
+KPP-3 & RH accuracy & $|\mathrm{RH}-\mathrm{RH}_{\mathrm{ref}}|$ & $\le 5\%$RH \\
+KPP-4 & RH settling & $t_s$ (±5\%) & $\le 12$ min \\
+KPP-5 & Disturb. rej. & Recovery time & $\le 6$ min \\
+KPP-6 & Energy & Avg heater duty & $\le 40\%$ \\
+KPP-7 & Temp overshoot & $\max(T-T_{\mathrm{ref}})$ & $\le 2^{\circ}$C \\
+KPP-8 & RH overshoot & $\max(\mathrm{RH}-\mathrm{RH}_{\mathrm{ref}})$ & $\le 8\%$RH \\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\section{KPP Trade-Offs}
+
+(Keep your existing trade-off text here; e.g., Thermal authority vs.~energy, vent capacity vs.~disturbance rejection vs.~energy, humidifier capacity vs.~RH overshoot. You can reuse your bullet lists almost verbatim with minor LaTeX tweaks.)
+
+\section{LLM Integration in Design Workflow}
+
+\subsection{AI-Assisted DSE Method}
+
+The DSE loop is human-in-the-loop:
+
+\begin{enumerate}
+  \item Human specifies requirements and constraints (FR/PR/NFR and KPP-1--KPP-8), including targets, disturbance rejection, energy, cost, and safety.
+  \item Requirements \& Design-Space Agent converts this text into a structured requirements section and a discrete design space.
+  \item For each design point D1--D8, the human instantiates the Modelica model \texttt{Greenhouse\_TempHumid\_PI} with the corresponding parameter set and runs a fixed disturbance scenario.
+  \item Simulation results are exported to \texttt{simulation\_results.csv}.
+  \item Result-Analysis \& Reporting Agent ingests requirements, design options, design points, and simulation results, then generates performance summaries and narrative discussion.
+\end{enumerate}
+
+\subsection{Roles of LLM Agents}
+
+\subsubsection{Requirements \& Design-Space Agent (Text $\rightarrow$ Design Space)}
+
+\textbf{Role:} Given an informal problem description and embedded FR/PR/NFR/KPP text, transform free-form text into:
+\begin{itemize}
+  \item A structured markdown requirements/KPP section.
+  \item \texttt{design\_options.csv}: a catalog with one row per option (heater, fan, humidifier, sensor, MCU, control algorithm).
+  \item \texttt{design\_points.csv}: a compact set of design points (D1--D8) referencing those options and exposing numeric parameters.
+\end{itemize}
+
+\subsubsection{Result-Analysis \& Reporting Agent (Design $\rightarrow$ Performance)}
+
+\textbf{Role:} After simulations are run, interpret results against requirements and KPPs.
+
+\textbf{Inputs:} \texttt{requirements\_markdown.md}, \texttt{design\_options.csv}, \texttt{design\_points.csv}, and \texttt{simulation\_results.csv}.
+
+\textbf{Outputs:}
+\begin{itemize}
+  \item DSE performance summary table, joining parameters and metrics (e.g., $Q_{\max}$, $UA_{\mathrm{vent}}$, $k_{\mathrm{Vent1}}$, $k_{\mathrm{Humid}}$, $recovery\_time\_T$, $avg\_u\_heat$, KPP-5\_OK, KPP-6\_OK).
+  \item Simulation results discussion (2–4 paragraphs) suitable for the report.
+\end{itemize}
+
+\subsection{Usage of Outputs}
+
+Markdown outputs (\texttt{dse\_analysis\_output.md}, \texttt{requirements\_markdown.md}) are exported and pasted into this report. CSV outputs (\texttt{design\_options.csv}, \texttt{design\_points.csv}) are saved as separate files and used to configure the Modelica simulations. I used the analysis from the Result-Analysis Agent as one input to my reasoning when selecting the baseline design.
+
+\section{Challenges \& Experimentation}
+
+\subsection{Challenge \#1: Getting Strict JSON from the LLM}
+
+Early versions of the agents assumed:
+\begin{lstlisting}
+data = json.loads(content)
+\end{lstlisting}
+would succeed directly. In practice, the LLM sometimes added extra text, code fences, or returned an empty string, leading to errors like:
+\begin{lstlisting}
+json.decoder.JSONDecodeError: Expecting value: line 1 column 1 (char 0)
+\end{lstlisting}
+
+\textbf{Solution:}
+\begin{itemize}
+  \item Normalize the response to a plain string.
+  \item Strip any explicit JSON tags or code fences.
+  \item Extract only the substring between the first \texttt{\{} and the last \texttt{\}} before calling \texttt{json.loads}.
+\end{itemize}
+
+\subsection{Challenge \#2: Enforcing Agent Execution Order}
+
+The Result-Analysis Agent depends on artifacts produced by the Requirements \& Design-Space Agent. A key challenge was ensuring the analysis agent never runs before the requirements agent completes.
+
+\textbf{Solution:} I added a boolean flag (\texttt{run\_analysis: bool}) to the graph state and used a router function that dispatches either to the analysis agent or terminates, depending on whether all required files and parameters exist.
+
+\section{Benefits \& Limitations of LLM Integration}
+
+\subsection{Benefits}
+
+\begin{itemize}
+  \item \textbf{Speed and structure:} Rapidly converts informal text into structured requirements and CSV tables.
+  \item \textbf{Consistency of artifacts:} A single prompt regenerates \texttt{design\_options.csv} and \texttt{design\_points.csv}, keeping naming and parameter conventions aligned with the Modelica model.
+  \item \textbf{Report drafting assistance:} The analysis agent produces a first draft of the DSE performance summary and results discussion.
+\end{itemize}
+
+\subsection{Limitations}
+
+\begin{itemize}
+  \item \textbf{Prompt sensitivity:} Early prompts produced extra commentary, incorrect column names, or incomplete tables.
+  \item \textbf{Modelica execution:} I was not able to get the LLM to directly run Modelica simulations on my Mac; execution remained a human-in-the-loop step.
+  \item \textbf{Determinism and reproducibility:} Even with temperature$=0.2$, the LLM is probabilistic. To ensure reproducibility, I saved final JSON outputs and documented the prompts used.
+\end{itemize}
+
+\section{Design Space}
+
+\subsection{Definition}
+
+We define a discrete design space over three actuator options (heater, fan/vent, humidifier), while keeping the indoor sensor, ambient sensor, MCU, and control algorithm fixed:
+
+\begin{itemize}
+  \item Indoor sensor: S1 -- SHT31
+  \item Ambient sensor: SA1 -- SHT31
+  \item MCU/controller: M2 -- ESP32
+  \item Control algorithm: C1 -- PI\_T\_RH with anti-windup
+\end{itemize}
+
+\subsection{Objectives}
+
+\begin{itemize}
+  \item \textbf{Temperature disturbance rejection (KPP-5 / PR-4):} Minimize $recovery\_time\_T$ after a 60\,s door-open event (600--660\,s), defined as the time until $|T-T_{\mathrm{ref}}| \le 1\,^{\circ}$C.
+  \item \textbf{Energy efficiency / heater duty (KPP-6):} Minimize $avg\_u\_heat$ over 0--1800\,s, computed as the time-average of $u_{\mathrm{heat}}$.
+\end{itemize}
+
+\subsection{Parameters}
+
+\textbf{Heater power:}
+\begin{itemize}
+  \item H1 -- PTC\_200W: $Q_{\max}=200$\,W
+  \item H2 -- PTC\_400W: $Q_{\max}=400$\,W
+\end{itemize}
+
+\textbf{Ventilation fan:}
+\begin{itemize}
+  \item F1 -- Fan\_80mm: $UA_{\mathrm{vent}}=40$\,W/K, $k_{\mathrm{Vent1}}=0.006\,\mathrm{s}^{-1}$
+  \item F2 -- Fan\_120mm: $UA_{\mathrm{vent}}=60$\,W/K, $k_{\mathrm{Vent1}}=0.012\,\mathrm{s}^{-1}$
+\end{itemize}
+
+\textbf{Humidifier:}
+\begin{itemize}
+  \item U1 -- Ultrasonic\_S: $k_{\mathrm{Humid}}=0.02\,\mathrm{s}^{-1}$
+  \item U2 -- Ultrasonic\_M: $k_{\mathrm{Humid}}=0.04\,\mathrm{s}^{-1}$
+\end{itemize}
+
+\textbf{Sensors:} S1 vs.~S2 as in your existing text (accuracy/cost trade-offs).  
+
+\textbf{MCU:} M1 vs.~M2 as in your existing text (I/O vs.~Wi-Fi/BLE, OTA).
+
+\subsection{Constraints}
+
+\begin{itemize}
+  \item C1: $recovery\_time\_T \le 360$\,s.
+  \item C2: $avg\_u\_heat \le 0.40$.
+  \item C3: $\max(T-T_{\mathrm{ref}}) \le 2\,^{\circ}$C.
+  \item C4: $\max(\mathrm{RH}-\mathrm{RH}_{\mathrm{ref}}) \le 8\%$RH.
+  \item C5: Electronics + sensors cost $\le \$120$ (NFR-1).
+\end{itemize}
+
+\subsection{Why We Vary Heater/Fan/Humidifier but Fix Sensors, MCU, and Controller}
+
+In the full design options catalog, we include multiple sensor options (S1, S2), MCU options (M1, M2), and a control algorithm option (C1), in addition to actuator options (H1/H2, F1/F2, U1/U2). However, the design points D1--D8 vary only the actuator-related parameters:
+\begin{itemize}
+  \item Heater power: H1 vs.~H2 $\rightarrow Q_{\max}$
+  \item Ventilation strength: F1 vs.~F2 $\rightarrow UA_{\mathrm{vent}}, k_{\mathrm{Vent1}}$
+  \item Humidifier authority: U1 vs.~U2 $\rightarrow k_{\mathrm{Humid}}$
+\end{itemize}
+while keeping:
+\begin{itemize}
+  \item Indoor sensor fixed to S1 (SHT31),
+  \item Ambient sensor fixed to SA1 (SHT31),
+  \item MCU fixed to M2 (ESP32),
+  \item Control algorithm fixed to C1 (PI\_T\_RH with anti-windup and fixed gains).
+\end{itemize}
+
+The rationale is:
+\begin{itemize}
+  \item The main KPPs evaluated in simulation (KPP-5 and KPP-6) are dominated by plant and actuator parameters, not by which MCU or sensor chip is used.
+  \item In the Modelica model, the controller is an ideal PI law with fixed gains; swapping M1 and M2 does not change the closed-loop dynamics or energy usage.
+  \item Similarly, we do not explicitly model different noise or response times for S1 vs.~S2, so their impact on $recovery\_time\_T$ and $avg\_u\_heat$ is negligible in this setup.
+\end{itemize}
+
+Including M1/M2 and S1/S2 in the DSE would multiply the number of configurations without giving new insight into KPP-5 and KPP-6. Instead, MCU and sensor selection are treated as architectural and non-functional trade-offs (cost, connectivity, accuracy, response time) and remain in \texttt{design\_options.csv} for future DSE focused on cost/maintainability/reliability.
+
+\section{Modelica Simulation}
+
+We use the Modelica model \texttt{Greenhouse\_TempHumid\_PI} to explore the design space.
+
+\subsection{KPPs Evaluated}
+
+\begin{itemize}
+  \item KPP-5 (Disturbance rejection): After a 60\,s door-open event at $t=600$--$660$\,s, the greenhouse temperature must return to within $\pm 1.0\,^{\circ}$C of $T_{\mathrm{ref}}=24\,^{\circ}$C in at most 6 minutes.
+  \item KPP-6 (Energy / heater duty): Over the 0--1800\,s scenario, the average heater duty $avg\_u\_heat$ must be $\le 0.40$.
+\end{itemize}
+
+\subsection{Key Metrics}
+
+\begin{itemize}
+  \item $recovery\_time\_T$ (s): time from door close until $T$ returns to $\pm 1.0\,^{\circ}$C around $T_{\mathrm{ref}}$.
+  \item $avg\_u\_heat$ (0--1): time-average of $u_{\mathrm{heat}}$.
+  \item $req\_energy\_ok$: boolean indicating if $avg\_u\_heat \le 0.40$.
+\end{itemize}
+
+\subsection{Scenario Description}
+
+Ambient disturbance:
+\begin{itemize}
+  \item $0 \le t < 300$\,s: $T_{\mathrm{amb}} = 15\,^{\circ}$C, $\mathrm{RH}_{\mathrm{amb}} = 0.40$.
+  \item $t \ge 300$\,s: $T_{\mathrm{amb}} = 15\,^{\circ}$C, $\mathrm{RH}_{\mathrm{amb}} = 0.50$.
+\end{itemize}
+
+Door-open disturbance:
+\begin{itemize}
+  \item $600 \le t < 660$\,s: door open $\Rightarrow$ $u_{\mathrm{vent}}=1$, $UA = UA_0 + UA_{\mathrm{vent}}$, $k_{\mathrm{Ex}}=k_{\mathrm{Vent0}} + k_{\mathrm{Vent1}}$.
+  \item $t \ge 660$\,s: door closes, $u_{\mathrm{vent}}$ returns to supervisory control.
+\end{itemize}
+
+\subsection{Consistency and Executability}
+
+The \texttt{Greenhouse\_TempHumid\_PI} model is directly runnable in OpenModelica and uses the same $T_{\mathrm{ref}}/\mathrm{RH}_{\mathrm{ref}}$, disturbance scenario, and KPP-5/KPP-6 definitions as in the requirements section. The parameter sets $(Q_{\max}, UA_{\mathrm{vent}}, k_{\mathrm{Vent1}}, k_{\mathrm{Humid}})$ for D1--D8 are taken directly from \texttt{design\_points.csv}, so the simulation is a faithful executable realization of the CPS model.
+
+\section{Design Points and Results}
+
+(Here include your \texttt{design\_points.csv} table and \texttt{simulation\_results.csv} table as LaTeX tabulars, followed by your “Design Space Result Analysis” and “Design Trade-Offs \& Interpretation” text. You can paste your existing prose almost directly.)
+
+\section{Recommended Baseline Design}
+
+Using KPP-5 (recovery\_time\_T $\le 360$\,s) and KPP-6 ($avg\_u\_heat \le 0.40$), designs D5--D8 are feasible. Among them, D5 and D6 have the lowest $avg\_u\_heat$. I select D6 (H2, F1, U2) as the baseline because it:
+\begin{itemize}
+  \item Meets both KPP-5 and KPP-6 with margin.
+  \item Uses the higher-power 400\,W heater, allowing lower average duty.
+  \item Uses the smaller fan F1, avoiding unnecessary ventilation losses.
+  \item Uses the larger humidifier U2, providing more headroom for RH-related KPPs without degrading temperature/energy metrics in this scenario.
+\end{itemize}
+
+The Result-Analysis Agent recommended D7, prioritizing slightly faster recovery time over slightly higher energy use. This contrast illustrates how different stakeholders (human vs.~LLM agent) can weigh trade-offs differently even when using the same data.
+
+\section{Program Implementation}
+
+\subsection{Modelica Model}
+
+\begin{lstlisting}[language={}]
+model Greenhouse_TempHumid_PI
+  // parameters for a given design (e.g., D1)
+  parameter Real Qmax   = 200.0 "Heater max power W";
+  parameter Real UAvent = 40.0  "Extra W/K at full vent";
+  parameter Real kVent1 = 0.006 "Extra exchange 1/s";
+  parameter Real kHumid = 0.02  "Moisture injection 1/s";
+
+  // ... (rest of your Modelica code exactly as in the report)
+end Greenhouse_TempHumid_PI;
+\end{lstlisting}
+
+(Include the full code as needed.)
+
+\section*{AI Disclosure}
+
+Parts of this document (e.g., option descriptions, trade-off elaboration, and explanatory text) were developed with the assistance of AI (ChatGPT, OpenAI). The AI was used as a writing and analysis aid, but all technical content, design decisions, and final interpretations were reviewed, validated, and approved by the author.
+
+\bibliographystyle{IEEEtran}
+\bibliography{references}
+
+\end{document}
